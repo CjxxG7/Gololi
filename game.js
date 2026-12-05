@@ -18,7 +18,7 @@
   const finalBest = document.getElementById('final-best');
   const retryBtn = document.getElementById('retry-btn');
 
-  // Web Audio API sound effects (point scored, collision/game over, subtle roll/balance cue)
+  // Web Audio API sound effects
   class SoundEngine {
     constructor() {
       this.ctx = null;
@@ -141,11 +141,10 @@
   handleResize();
 
   // Game State & Notebook Tilt Baseline Calibration
-  let gameState = 'START'; // 'START' | 'PLAYING' | 'GAMEOVER'
+  let gameState = 'START';
   let tiltForceX = 0;
   let tiltForceY = 0;
 
-  // Baseline reference values recorded automatically when entering gameplay
   let baselineBeta = null;
   let baselineGamma = null;
   let baselineAccelX = null;
@@ -246,7 +245,7 @@
   playBtn.addEventListener('click', startGame);
   retryBtn.addEventListener('click', startGame);
 
-  // Android Horizontal Orientation Control (Notebook balance analogy)
+  // Android Horizontal Orientation Control
   window.addEventListener('deviceorientation', function (event) {
     if (event.beta === null && event.gamma === null) return;
     hasOrientationReading = true;
@@ -259,7 +258,6 @@
       baselineGamma = gamma;
     }
 
-    // In horizontal/landscape mode on Android, gamma & beta shifts act like tilting a board
     const deltaGamma = gamma - baselineGamma;
     const deltaBeta = beta - baselineBeta;
 
@@ -272,7 +270,7 @@
     }
   }, { passive: true });
 
-  // DeviceMotionEvent acceleration fallback / supplement for Android motion
+  // DeviceMotionEvent fallback
   window.addEventListener('devicemotion', function (event) {
     if (hasOrientationReading) return;
     const acc = event.accelerationIncludingGravity || event.acceleration;
@@ -295,7 +293,6 @@
     }
   }, { passive: true });
 
-  // Draw crisp 2D Pixel Art solid white rectangular pillar (no glow, no borders)
   function drawPixelPillar(x, y, w, h) {
     const px = Math.round(x);
     const py = Math.round(y);
@@ -306,9 +303,7 @@
     ctx.fillRect(px, py, pw, ph);
   }
 
-  // Draw solid vibrant green marble with 3D sphere shading and grounded shadow (no glow or trail)
   function drawMarble(x, y, r) {
-    // Grounded contact shadow directly beneath the marble
     ctx.save();
     ctx.beginPath();
     ctx.ellipse(x + 2, y + r * 0.78, r * 0.85, r * 0.25, 0, 0, Math.PI * 2);
@@ -316,7 +311,6 @@
     ctx.fill();
     ctx.restore();
 
-    // 3D-shaded sphere body
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     const sphereGrad = ctx.createRadialGradient(
@@ -334,7 +328,6 @@
     ctx.fillStyle = sphereGrad;
     ctx.fill();
 
-    // Specular highlight dot
     ctx.beginPath();
     ctx.arc(x - r * 0.32, y - r * 0.32, r * 0.2, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
@@ -348,17 +341,14 @@
     const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
     lastFrameTime = now;
 
-    // Pure black background (#000000) with zero background clutter
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, width, height);
 
     if (gameState === 'PLAYING') {
-      // Notebook balance physics: no auto-advance, pure tilt acceleration + low friction inertia
       const balanceAcceleration = 860;
       marble.vx += tiltForceX * balanceAcceleration * dt;
       marble.vy += tiltForceY * balanceAcceleration * dt;
 
-      // Low friction allows smooth sliding and realistic overshoot if over-tilted
       const lowFrictionDamping = Math.pow(0.82, dt * 10);
       marble.vx *= lowFrictionDamping;
       marble.vy *= lowFrictionDamping;
@@ -369,7 +359,6 @@
       const speed = Math.hypot(marble.vx, marble.vy);
       sound.playRoll(speed);
 
-      // Boundary check: going off any edge/floor triggers immediate Game Over
       if (
         marble.x - marble.radius <= 0 ||
         marble.x + marble.radius >= width ||
@@ -380,7 +369,6 @@
         return;
       }
 
-      // Render pillars and check collisions / gap scoring
       for (let i = 0; i < pillars.length; i++) {
         const p = pillars[i];
         drawPixelPillar(p.x, p.topY, p.width, p.topH);
@@ -398,7 +386,6 @@
           return;
         }
 
-        // Award +1 point when passing through an obstacle gap
         if (!p.passed && marble.x - marble.radius > p.x + p.width) {
           p.passed = true;
           score += 1;
@@ -407,7 +394,6 @@
         }
       }
 
-      // Recycle passed obstacle sets far behind to keep the course endless
       if (pillars.length > 0 && pillars[0].x + pillars[0].width < marble.x - width * 0.6) {
         let maxRight = 0;
         for (let i = 0; i < pillars.length; i++) {
