@@ -1,421 +1,343 @@
-(function () {
-  const STORAGE_KEY = 'gololi_android_horizontal_best_v1';
-  const canvas = document.getElementById('game-canvas');
-  const ctx = canvas.getContext('2d');
+/**
+ * GOLOLI GAME ENGINE - PURE GYRO/ACCELEROMETER TILT PHYSICS
+ * Ball rests still at start and moves ONLY when the player tilts the phone!
+ */
 
-  const hud = document.getElementById('hud');
-  const hudScore = document.getElementById('hud-score');
-  const hudBest = document.getElementById('hud-best');
-  const controlHint = document.getElementById('control-hint');
+let canvas, ctx;
+let gameState = 'START'; // 'START', 'PLAYING', 'GAMEOVER'
+let score = 0;
+let bestScore = parseInt(localStorage.getItem('gololi_best_score') || '0', 10);
 
-  const startScreen = document.getElementById('start-screen');
-  const startBest = document.getElementById('start-best');
-  const playBtn = document.getElementById('play-btn');
+// Sensor tilt angles
+let tiltX = 0; 
+let tiltY = 0; 
 
-  const gameoverScreen = document.getElementById('gameover-screen');
-  const gameoverReason = document.getElementById('gameover-reason');
-  const finalScore = document.getElementById('final-score');
-  const finalBest = document.getElementById('final-best');
-  const retryBtn = document.getElementById('retry-btn');
+// World camera / course position
+let cameraX = 0;
 
-  // Web Audio API sound effects
-  class SoundEngine {
-    constructor() {
-      this.ctx = null;
-      this.lastRollTime = 0;
-    }
-
-    init() {
-      try {
-        if (!this.ctx) {
-          const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          if (AudioCtx) {
-            this.ctx = new AudioCtx();
-          }
-        }
-        if (this.ctx && this.ctx.state === 'suspended') {
-          this.ctx.resume().catch(function () {});
-        }
-      } catch (err) {}
-    }
-
-    playRoll(speed) {
-      this.init();
-      if (!this.ctx) return;
-      const nowMs = performance.now();
-      if (speed < 35 || nowMs - this.lastRollTime < 120) return;
-      this.lastRollTime = nowMs;
-
-      try {
-        const now = this.ctx.currentTime;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = 'sine';
-        const freq = Math.min(240, 85 + speed * 0.22);
-        osc.frequency.setValueAtTime(freq, now);
-        gain.gain.setValueAtTime(0.014, now);
-        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.065);
-        osc.connect(gain);
-        gain.connect(this.ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.07);
-      } catch (err) {}
-    }
-
-    playPoint() {
-      this.init();
-      if (!this.ctx) return;
-      try {
-        const now = this.ctx.currentTime;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(587.33, now);
-        osc.frequency.setValueAtTime(880, now + 0.055);
-        gain.gain.setValueAtTime(0.07, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-        osc.connect(gain);
-        gain.connect(this.ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.15);
-      } catch (err) {}
-    }
-
-    playHit() {
-      this.init();
-      if (!this.ctx) return;
-      try {
-        const now = this.ctx.currentTime;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(150, now);
-        osc.frequency.exponentialRampToValueAtTime(38, now + 0.22);
-        gain.gain.setValueAtTime(0.14, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-        osc.connect(gain);
-        gain.connect(this.ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.25);
-      } catch (err) {}
-    }
-  }
-
-  const sound = new SoundEngine();
-
-  // Persistent Best Score via localStorage
-  let bestScore = 0;
-  let score = 0;
-  try {
-    bestScore = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10) || 0;
-  } catch (err) {
-    bestScore = 0;
-  }
-
-  function syncBestScoreUI() {
-    startBest.textContent = String(bestScore);
-    hudBest.textContent = String(bestScore);
-    finalBest.textContent = String(bestScore);
-  }
-  syncBestScoreUI();
-
-  function updateBestScore(candidateScore) {
-    if (candidateScore > bestScore) {
-      bestScore = candidateScore;
-      try {
-        localStorage.setItem(STORAGE_KEY, String(bestScore));
-      } catch (err) {}
-      syncBestScoreUI();
-    }
-  }
-
-  // Responsive Canvas Sizing
-  let width = window.innerWidth;
-  let height = window.innerHeight;
-
-  function handleResize() {
-    width = canvas.width = Math.max(320, window.innerWidth);
-    height = canvas.height = Math.max(240, window.innerHeight);
-  }
-  window.addEventListener('resize', handleResize);
-  handleResize();
-
-  // Game State & Notebook Tilt Baseline Calibration
-  let gameState = 'START';
-  let tiltForceX = 0;
-  let tiltForceY = 0;
-
-  let baselineBeta = null;
-  let baselineGamma = null;
-  let baselineAccelX = null;
-  let baselineAccelY = null;
-  let hasOrientationReading = false;
-
-  const marble = {
-    x: width * 0.1,
-    y: height * 0.5,
+// Ball physical object
+const ball = {
+    x: 100,
+    y: 150,
     vx: 0,
     vy: 0,
-    radius: 15
-  };
+    radius: 15,
+    innerRadius: 6,
+    friction: 0.985, // Very slippery floor friction
+    accelMultiplier: 0.35
+};
 
-  let pillars = [];
+// Static world obstacles (obstacles stay fixed in space; player drives through them)
+let obstacles = [];
+const gapHeight = 130;
+const obstacleSpacing = 280;
 
-  function createPillarSet(xPos, index) {
-    const gapHeight = Math.max(116, 172 - index * 2);
-    const pillarWidth = 44;
-    const margin = 42;
-    const minTop = margin;
-    const maxTop = Math.max(minTop + 24, height - gapHeight - margin);
-    const topHeight = Math.floor(Math.random() * (maxTop - minTop + 1)) + minTop;
-    const bottomY = topHeight + gapHeight;
-    const bottomHeight = Math.max(20, height - bottomY);
+// UI references
+const startScreen = document.getElementById('startScreen');
+const gameOverScreen = document.getElementById('gameOverScreen');
+const howToModal = document.getElementById('howToModal');
+const landscapeOverlay = document.getElementById('landscapeOverlay');
+const gameHUD = document.getElementById('gameHUD');
+const hudScore = document.getElementById('hudScore');
+const menuBestScore = document.getElementById('menuBestScore');
+const finalScore = document.getElementById('finalScore');
+const finalBestScore = document.getElementById('finalBestScore');
+const gameOverReason = document.getElementById('gameOverReason');
 
-    return {
-      x: xPos,
-      width: pillarWidth,
-      topY: 0,
-      topH: topHeight,
-      bottomY: bottomY,
-      bottomH: bottomHeight,
-      passed: false
-    };
-  }
+const btnPlay = document.getElementById('btnPlay');
+const btnHowToPlay = document.getElementById('btnHowToPlay');
+const btnCloseModal = document.getElementById('btnCloseModal');
+const btnTryAgain = document.getElementById('btnTryAgain');
 
-  function buildEndlessCourse() {
-    pillars = [];
-    const firstX = Math.max(150, width * 0.25);
-    const spacing = Math.max(195, Math.min(265, width * 0.24));
-    const count = Math.max(8, Math.ceil((width * 2.5) / spacing));
-    for (let i = 0; i < count; i++) {
-      pillars.push(createPillarSet(firstX + i * spacing, i));
+window.onload = function() {
+    canvas = document.getElementById('gameCanvas');
+    ctx = canvas.getContext('2d');
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('orientationchange', checkOrientation);
+
+    menuBestScore.innerText = bestScore;
+
+    btnPlay.addEventListener('click', startGame);
+    btnHowToPlay.addEventListener('click', () => howToModal.classList.remove('hidden'));
+    btnCloseModal.addEventListener('click', () => howToModal.classList.add('hidden'));
+    btnTryAgain.addEventListener('click', startGame);
+
+    setupTiltSensors();
+    checkOrientation();
+
+    requestAnimationFrame(gameLoop);
+};
+
+function resizeCanvas() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    checkOrientation();
+}
+
+function checkOrientation() {
+    const isPortrait = window.innerHeight > window.innerWidth;
+    if (isPortrait && gameState === 'PLAYING') {
+        landscapeOverlay.classList.remove('hidden');
+    } else {
+        landscapeOverlay.classList.add('hidden');
     }
-  }
+}
 
-  function captureNeutralTiltBaseline() {
-    baselineBeta = null;
-    baselineGamma = null;
-    baselineAccelX = null;
-    baselineAccelY = null;
-    tiltForceX = 0;
-    tiltForceY = 0;
-  }
+function setupTiltSensors() {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        btnPlay.addEventListener('click', async () => {
+            try {
+                const permissionState = await DeviceOrientationEvent.requestPermission();
+                if (permissionState === 'granted') {
+                    window.addEventListener('deviceorientation', handleOrientation);
+                }
+            } catch (e) {
+                console.warn("Sensor permission request failed:", e);
+            }
+        }, { once: true });
+    } else {
+        window.addEventListener('deviceorientation', handleOrientation);
+    }
+}
 
-  function startGame() {
-    sound.init();
+function handleOrientation(event) {
+    let b = event.beta || 0; 
+    let g = event.gamma || 0;
+
+    // In landscape mode: 
+    // Inclinating front/back (beta) moves up/down or back/forward
+    // Inclinating left/right (gamma) rolls left/right
+    if (window.innerWidth > window.innerHeight) {
+        tiltX = g / 20;               // Left/Right tilt
+        tiltY = (b - 30) / 20;        // Front/Back tilt (offsetting normal holding posture)
+    } else {
+        tiltX = g / 20;
+        tiltY = b / 20;
+    }
+}
+
+function generateInitialCourse() {
+    obstacles = [];
+    let startX = 400;
+    for (let i = 0; i < 50; i++) {
+        const minH = 60;
+        const maxH = canvas.height - gapHeight - minH;
+        const topH = Math.floor(Math.random() * (maxH - minH + 1)) + minH;
+
+        obstacles.push({
+            x: startX + (i * obstacleSpacing),
+            width: 55,
+            topHeight: topH,
+            bottomY: topH + gapHeight,
+            passed: false
+        });
+    }
+}
+
+function startGame() {
+    if (screen.orientation && screen.orientation.lock) {
+        screen.orientation.lock('landscape').catch(() => {});
+    }
+
+    // Place ball AT REST near starting area
+    ball.x = 150;
+    ball.y = canvas.height / 2;
+    ball.vx = 0;
+    ball.vy = 0;
+    cameraX = 0;
+
+    generateInitialCourse();
+
     score = 0;
-    hudScore.textContent = '0';
-    syncBestScoreUI();
-
-    marble.x = Math.max(36, width * 0.08);
-    marble.y = height * 0.5;
-    marble.vx = 0;
-    marble.vy = 0;
-
-    buildEndlessCourse();
-    captureNeutralTiltBaseline();
-
+    hudScore.innerText = '0';
     gameState = 'PLAYING';
+
     startScreen.classList.add('hidden');
-    gameoverScreen.classList.add('hidden');
-    hud.classList.remove('hidden');
-    controlHint.classList.remove('hidden');
-  }
+    gameOverScreen.classList.add('hidden');
+    gameHUD.classList.remove('hidden');
 
-  function triggerGameOver(reasonText) {
-    if (gameState === 'GAMEOVER') return;
-    gameState = 'GAMEOVER';
-    tiltForceX = 0;
-    tiltForceY = 0;
-    marble.vx = 0;
-    marble.vy = 0;
+    checkOrientation();
+}
 
-    sound.playHit();
-    updateBestScore(score);
-
-    gameoverReason.textContent = reasonText;
-    finalScore.textContent = String(score);
-    syncBestScoreUI();
-
-    hud.classList.add('hidden');
-    controlHint.classList.add('hidden');
-    gameoverScreen.classList.remove('hidden');
-  }
-
-  playBtn.addEventListener('click', startGame);
-  retryBtn.addEventListener('click', startGame);
-
-  // Android Horizontal Orientation Control
-  window.addEventListener('deviceorientation', function (event) {
-    if (event.beta === null && event.gamma === null) return;
-    hasOrientationReading = true;
-
-    const beta = typeof event.beta === 'number' ? event.beta : 0;
-    const gamma = typeof event.gamma === 'number' ? event.gamma : 0;
-
-    if (baselineBeta === null || baselineGamma === null) {
-      baselineBeta = beta;
-      baselineGamma = gamma;
-    }
-
-    const deltaGamma = gamma - baselineGamma;
-    const deltaBeta = beta - baselineBeta;
-
-    const nx = Math.max(-1, Math.min(1, deltaGamma / 18));
-    const ny = Math.max(-1, Math.min(1, deltaBeta / 18));
+function gameLoop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     if (gameState === 'PLAYING') {
-      tiltForceX = nx;
-      tiltForceY = ny;
-    }
-  }, { passive: true });
-
-  // DeviceMotionEvent fallback
-  window.addEventListener('devicemotion', function (event) {
-    if (hasOrientationReading) return;
-    const acc = event.accelerationIncludingGravity || event.acceleration;
-    if (!acc || (acc.x === null && acc.y === null)) return;
-
-    const ax = typeof acc.x === 'number' ? acc.x : 0;
-    const ay = typeof acc.y === 'number' ? acc.y : 0;
-
-    if (baselineAccelX === null || baselineAccelY === null) {
-      baselineAccelX = ax;
-      baselineAccelY = ay;
+        updatePhysics();
+        drawWorld();
+    } else {
+        drawPixelGrid();
     }
 
-    const dx = ax - baselineAccelX;
-    const dy = ay - baselineAccelY;
+    requestAnimationFrame(gameLoop);
+}
 
-    if (gameState === 'PLAYING') {
-      tiltForceX = Math.max(-1, Math.min(1, -dy / 4.5));
-      tiltForceY = Math.max(-1, Math.min(1, dx / 4.5));
+function updatePhysics() {
+    // Ball acceleration ONLY comes from phone tilt (No automatic forces!)
+    ball.vx += tiltX * ball.accelMultiplier;
+    ball.vy += tiltY * ball.accelMultiplier;
+
+    // Apply low friction (slippery floor)
+    ball.vx *= ball.friction;
+    ball.vy *= ball.friction;
+
+    // Update Ball coordinates
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+
+    // Smooth horizontal scrolling camera follows ball progress
+    if (ball.x - cameraX > canvas.width * 0.4) {
+        cameraX = ball.x - canvas.width * 0.4;
+    } else if (ball.x - cameraX < canvas.width * 0.15 && cameraX > 0) {
+        cameraX = Math.max(0, ball.x - canvas.width * 0.15);
     }
-  }, { passive: true });
 
-  function drawPixelPillar(x, y, w, h) {
-    const px = Math.round(x);
-    const py = Math.round(y);
-    const pw = Math.max(1, Math.round(w));
-    const ph = Math.max(1, Math.round(h));
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(px, py, pw, ph);
-  }
-
-  function drawMarble(x, y, r) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.ellipse(x + 2, y + r * 0.78, r * 0.85, r * 0.25, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.fill();
-    ctx.restore();
-
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    const sphereGrad = ctx.createRadialGradient(
-      x - r * 0.35,
-      y - r * 0.35,
-      r * 0.08,
-      x,
-      y,
-      r
-    );
-    sphereGrad.addColorStop(0, '#bbf7d0');
-    sphereGrad.addColorStop(0.28, '#22c55e');
-    sphereGrad.addColorStop(0.72, '#15803d');
-    sphereGrad.addColorStop(1, '#052e16');
-    ctx.fillStyle = sphereGrad;
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(x - r * 0.32, y - r * 0.32, r * 0.2, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.fill();
-  }
-
-  let lastFrameTime = performance.now();
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
-    lastFrameTime = now;
-
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, width, height);
-
-    if (gameState === 'PLAYING') {
-      const balanceAcceleration = 860;
-      marble.vx += tiltForceX * balanceAcceleration * dt;
-      marble.vy += tiltForceY * balanceAcceleration * dt;
-
-      const lowFrictionDamping = Math.pow(0.82, dt * 10);
-      marble.vx *= lowFrictionDamping;
-      marble.vy *= lowFrictionDamping;
-
-      marble.x += marble.vx * dt;
-      marble.y += marble.vy * dt;
-
-      const speed = Math.hypot(marble.vx, marble.vy);
-      sound.playRoll(speed);
-
-      if (
-        marble.x - marble.radius <= 0 ||
-        marble.x + marble.radius >= width ||
-        marble.y - marble.radius <= 0 ||
-        marble.y + marble.radius >= height
-      ) {
-        triggerGameOver('Went out of bounds on the board!');
+    // Boundary collision check (Fell off top/bottom screen edges or went too far back)
+    if (ball.y - ball.radius < 0 || ball.y + ball.radius > canvas.height || (ball.x - ball.radius < cameraX - 50)) {
+        triggerGameOver("Umedondoka nje ya sakafu au skrini!");
         return;
-      }
-
-      for (let i = 0; i < pillars.length; i++) {
-        const p = pillars[i];
-        drawPixelPillar(p.x, p.topY, p.width, p.topH);
-        drawPixelPillar(p.x, p.bottomY, p.width, p.bottomH);
-
-        const withinX =
-          marble.x + marble.radius > p.x &&
-          marble.x - marble.radius < p.x + p.width;
-
-        const hitTop = withinX && marble.y - marble.radius < p.topH;
-        const hitBottom = withinX && marble.y + marble.radius > p.bottomY;
-
-        if (hitTop || hitBottom) {
-          triggerGameOver('Touched a white pixel obstacle!');
-          return;
-        }
-
-        if (!p.passed && marble.x - marble.radius > p.x + p.width) {
-          p.passed = true;
-          score += 1;
-          hudScore.textContent = String(score);
-          sound.playPoint();
-        }
-      }
-
-      if (pillars.length > 0 && pillars[0].x + pillars[0].width < marble.x - width * 0.6) {
-        let maxRight = 0;
-        for (let i = 0; i < pillars.length; i++) {
-          if (pillars[i].x > maxRight) {
-            maxRight = pillars[i].x;
-          }
-        }
-        const spacing = Math.max(195, Math.min(265, width * 0.24));
-        pillars.shift();
-        pillars.push(createPillarSet(maxRight + spacing, score + pillars.length));
-      }
-
-      drawMarble(marble.x, marble.y, marble.radius);
-    } else if (gameState === 'GAMEOVER') {
-      for (let i = 0; i < pillars.length; i++) {
-        const p = pillars[i];
-        drawPixelPillar(p.x, p.topY, p.width, p.topH);
-        drawPixelPillar(p.x, p.bottomY, p.width, p.bottomH);
-      }
-      drawMarble(marble.x, marble.y, marble.radius);
     }
-  }
 
-  requestAnimationFrame(frame);
-})();
+    // Check collision with obstacles & calculate score
+    for (let obs of obstacles) {
+        if (checkBallObstacleCollision(ball, obs)) {
+            triggerGameOver("Umegonga kihunzi!");
+            return;
+        }
+
+        if (!obs.passed && ball.x > obs.x + obs.width) {
+            obs.passed = true;
+            score++;
+            hudScore.innerText = score;
+        }
+    }
+}
+
+function checkBallObstacleCollision(b, obs) {
+    // Top pipe box
+    if (circleRectCollision(b.x, b.y, b.radius, obs.x, 0, obs.width, obs.topHeight)) {
+        return true;
+    }
+    // Bottom pipe box
+    if (circleRectCollision(b.x, b.y, b.radius, obs.x, obs.bottomY, obs.width, canvas.height - obs.bottomY)) {
+        return true;
+    }
+    return false;
+}
+
+function circleRectCollision(cx, cy, r, rx, ry, rw, rh) {
+    const closestX = Math.max(rx, Math.min(cx, rx + rw));
+    const closestY = Math.max(ry, Math.min(cy, ry + rh));
+    const distanceX = cx - closestX;
+    const distanceY = cy - closestY;
+    return (distanceX * distanceX + distanceY * distanceY) < (r * r);
+}
+
+function drawWorld() {
+    ctx.save();
+    ctx.translate(-Math.round(cameraX), 0);
+
+    drawPixelGrid();
+    drawObstacles();
+    drawBall();
+
+    ctx.restore();
+}
+
+function drawBall() {
+    ctx.save();
+
+    // Red glow
+    ctx.shadowColor = '#FF0055';
+    ctx.shadowBlur = 10;
+
+    // Outer Red Marble Body
+    ctx.fillStyle = '#FF3355';
+    ctx.beginPath();
+    ctx.arc(Math.round(ball.x), Math.round(ball.y), ball.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pixel Art Shadow
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#B30024';
+    ctx.beginPath();
+    ctx.arc(Math.round(ball.x) + 2, Math.round(ball.y) + 2, ball.radius - 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Inner White Center Dot (Matches your exact spec)
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(Math.round(ball.x) - 2, Math.round(ball.y) - 2, ball.innerRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+}
+
+function drawObstacles() {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#DDDDDD';
+    ctx.lineWidth = 3;
+
+    obstacles.forEach(obs => {
+        const pxX = Math.round(obs.x);
+        const pxWidth = Math.round(obs.width);
+        const pxTopH = Math.round(obs.topHeight);
+        const pxBotY = Math.round(obs.bottomY);
+        const pxBotH = Math.round(canvas.height - obs.bottomY);
+
+        // Draw Top White Obstacle
+        ctx.fillRect(pxX, 0, pxWidth, pxTopH);
+        ctx.strokeRect(pxX, 0, pxWidth, pxTopH);
+
+        // Draw Bottom White Obstacle
+        ctx.fillRect(pxX, pxBotY, pxWidth, pxBotH);
+        ctx.strokeRect(pxX, pxBotY, pxWidth, pxBotH);
+
+        // Pixel Border Highlights
+        ctx.fillStyle = '#E6E6E6';
+        ctx.fillRect(pxX - 3, pxTopH - 12, pxWidth + 6, 12);
+        ctx.fillRect(pxX - 3, pxBotY, pxWidth + 6, 12);
+        ctx.fillStyle = '#FFFFFF';
+    });
+}
+
+function drawPixelGrid() {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.lineWidth = 1;
+    const gridSize = 40;
+
+    const startX = Math.floor(cameraX / gridSize) * gridSize;
+    const endX = startX + canvas.width + gridSize;
+
+    for (let x = startX; x < endX; x += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvas.height);
+        ctx.stroke();
+    }
+    for (let y = 0; y < canvas.height; y += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(startX, y);
+        ctx.lineTo(endX, y);
+        ctx.stroke();
+    }
+}
+
+function triggerGameOver(reason) {
+    gameState = 'GAMEOVER';
+
+    if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem('gololi_best_score', bestScore);
+    }
+
+    finalScore.innerText = score;
+    finalBestScore.innerText = bestScore;
+    menuBestScore.innerText = bestScore;
+    gameOverReason.innerText = reason;
+
+    gameHUD.classList.add('hidden');
+    gameOverScreen.classList.remove('hidden');
+}
