@@ -1,116 +1,121 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>GOLOLI - 2D Pixel Art Mobile Game</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=VT323&family=Outfit:wght@400;600;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>GOLOLI</title>
+<link rel="stylesheet" href="style.css">
 </head>
-<body class="relative flex items-center justify-center">
 
-    <!-- GAME CANVAS -->
-    <canvas id="gameCanvas" class="absolute inset-0 z-0"></canvas>
+<body>
 
-    <!-- IN-GAME HUD -->
-    <div id="gameHUD" class="hidden absolute top-3 left-4 right-4 z-10 flex justify-between items-center pointer-events-none">
-        <div class="px-4 py-1.5 ui-panel flex items-center gap-3">
-            <span class="text-xs uppercase tracking-widest text-gray-400 font-bold">SCORE</span>
-            <span id="hudScore" class="text-2xl font-black text-white pixel-font">0</span>
-        </div>
-        <div class="px-3 py-1 bg-red-950/70 border border-red-500/40 rounded-full flex items-center gap-2">
-            <div class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></div>
-            <span class="text-xs text-red-200 font-bold tracking-wider">TILT PHONE TO MOVE</span>
-        </div>
+<canvas id="gameCanvas"></canvas>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+    <div class="hud-box">
+        <div class="hud-label">SCORE</div>
+        <div class="hud-value" id="scoreDisplay">0</div>
     </div>
 
-    <!-- START MENU SCREEN -->
-    <div id="startScreen" class="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 bg-black/90 backdrop-blur-md text-center">
-        <div class="logo-box mb-3">
-            <div class="logo-inner-dot"></div>
-        </div>
+    <div class="hud-box">
+        <div class="hud-label">BEST</div>
+        <div class="hud-value" id="bestDisplay">0</div>
+    </div>
+</div>
 
-        <h1 class="text-4xl sm:text-5xl font-black tracking-wider text-white mb-1 pixel-font">GOLOLI</h1>
+<div id="sensorStatus" class="hidden">
+    TILT YOUR PHONE TO MOVE
+</div>
 
-        <p class="text-gray-300 text-xs sm:text-sm max-w-xs mb-4 leading-relaxed">
-            Tilt your phone forward, backward, left, or right to glide the marble and pass through obstacles!
-        </p>
+<!-- START -->
+<div id="startScreen" class="screen">
 
-        <div class="ui-panel w-full max-w-xs p-3 mb-4 flex justify-between items-center">
-            <span class="text-xs font-bold text-gray-400 tracking-wider uppercase">BEST SCORE</span>
-            <span id="menuBestScore" class="text-2xl font-black text-red-500 pixel-font">0</span>
-        </div>
+    <div class="logo"><span></span></div>
 
-        <div class="w-full max-w-xs flex flex-col gap-2.5">
-            <button id="btnPlay" class="btn-red w-full py-3 rounded-xl text-base font-extrabold tracking-wide text-white flex items-center justify-center gap-2">
-                <span>PLAY GAME</span>
-            </button>
-            <button id="btnHowToPlay" class="btn-dark w-full py-2.5 rounded-xl text-xs font-bold tracking-wide text-gray-300 border border-red-500/30">
-                HOW TO PLAY
-            </button>
-        </div>
+    <h1>GOLOLI</h1>
+
+    <p>
+        Tilt your phone to control the marble.
+        Avoid obstacles and stay on the track.
+    </p>
+
+    <div class="panel">
+        <div class="hud-label">BEST SCORE</div>
+        <div class="hud-value" id="menuBest">0</div>
     </div>
 
-    <!-- HOW TO PLAY MODAL -->
-    <div id="howToModal" class="hidden absolute inset-0 z-30 flex items-center justify-center p-4 bg-black/95">
-        <div class="ui-panel w-full max-w-sm p-5 text-center">
-            <h2 class="text-2xl font-black text-red-500 mb-3 pixel-font">HOW TO PLAY</h2>
-            <div class="space-y-2.5 text-xs sm:text-sm text-gray-300 text-left mb-5">
-                <p>1. <strong>Landscape Mode:</strong> Hold your phone horizontally once the game starts.</p>
-                <p>2. <strong>Marble at Rest:</strong> The marble starts completely still and does not move on its own.</p>
-                <p>3. <strong>Tilt Control:</strong> Tilt your phone gently to roll the marble forward, back, left, or right.</p>
-                <p>4. <strong>Slippery Surface:</strong> Tilting too sharply makes the marble slide fast into obstacles or off the edge.</p>
-            </div>
-            <button id="btnCloseModal" class="btn-red w-full py-2.5 rounded-xl font-bold text-white text-sm">
-                GOT IT
-            </button>
-        </div>
+    <button class="primary" id="playButton">
+        PLAY GAME
+    </button>
+
+    <button class="secondary" id="howButton">
+        HOW TO PLAY
+    </button>
+
+</div>
+
+<!-- HOW TO PLAY -->
+<div id="howScreen" class="screen hidden">
+
+    <h2>HOW TO PLAY</h2>
+
+    <p>
+        1. Hold your phone horizontally.<br><br>
+        2. Keep the phone still when the game begins
+        to calibrate the controls.<br><br>
+        3. Raise the back of your phone to move
+        the marble forward.<br><br>
+        4. Tilt left or right to steer the marble.<br><br>
+        5. Avoid white obstacles and do not fall
+        off the track.
+    </p>
+
+    <button class="primary" id="closeHow">
+        GOT IT
+    </button>
+
+</div>
+
+<!-- ORIENTATION -->
+<div id="orientationScreen" class="screen hidden">
+
+    <h2>ROTATE YOUR PHONE</h2>
+
+    <p>
+        Please hold your phone horizontally
+        to play GOLOLI.
+    </p>
+
+</div>
+
+<!-- GAME OVER -->
+<div id="gameOverScreen" class="screen hidden">
+
+    <h2>GAME OVER</h2>
+
+    <p id="gameOverReason">You hit an obstacle!</p>
+
+    <div class="panel">
+        <div class="hud-label">SCORE</div>
+        <div class="hud-value" id="finalScore">0</div>
+
+        <br>
+
+        <div class="hud-label">BEST SCORE</div>
+        <div class="hud-value" id="finalBest">0</div>
     </div>
 
-    <!-- LANDSCAPE ORIENTATION OVERLAY -->
-    <div id="landscapeOverlay" class="hidden absolute inset-0 z-40 bg-black flex flex-col items-center justify-center p-6 text-center">
-        <div class="w-16 h-28 border-4 border-white rounded-2xl mb-4 relative flex items-center justify-center phone-icon-anim">
-            <div class="w-2.5 h-2.5 bg-red-500 rounded-full"></div>
-        </div>
-        <h2 class="text-2xl font-black text-white mb-1 pixel-font">ROTATE YOUR PHONE</h2>
-        <p class="text-gray-400 text-xs max-w-xs">
-            Please hold your device in <strong>Horizontal (Landscape)</strong> mode to play Gololi!
-        </p>
-    </div>
+    <button class="primary" id="retryButton">
+        TRY AGAIN
+    </button>
 
-    <!-- GAME OVER SCREEN -->
-    <div id="gameOverScreen" class="hidden absolute inset-0 z-30 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md">
-        <div class="ui-panel w-full max-w-xs sm:max-w-sm p-5 text-center flex flex-col items-center">
-            <div class="w-10 h-10 rounded-full bg-red-500/20 text-red-500 flex items-center justify-center mb-2">
-                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-                </svg>
-            </div>
+    <button class="secondary" id="menuButton">
+        MAIN MENU
+    </button>
 
-            <h2 class="text-3xl font-black text-red-500 mb-1 pixel-font tracking-widest">GAME OVER</h2>
-            <p id="gameOverReason" class="text-gray-400 text-xs mb-4">Fell off screen or hit an obstacle!</p>
+</div>
 
-            <div class="w-full bg-slate-900/90 border border-slate-800 rounded-xl p-3 mb-4 flex justify-around items-center">
-                <div class="text-center">
-                    <div class="text-[10px] font-bold text-gray-400 uppercase mb-0.5">SCORE</div>
-                    <div id="finalScore" class="text-2xl font-black text-white pixel-font">0</div>
-                </div>
-                <div class="h-6 w-px bg-slate-800"></div>
-                <div class="text-center">
-                    <div class="text-[10px] font-bold text-gray-400 uppercase mb-0.5">BEST SCORE</div>
-                    <div id="finalBestScore" class="text-2xl font-black text-red-500 pixel-font">0</div>
-                </div>
-            </div>
-
-            <button id="btnTryAgain" class="btn-red w-full py-3 rounded-xl font-black text-white text-sm tracking-wider">
-                TRY AGAIN
-            </button>
-        </div>
-    </div>
-
-    <script src="script.js"></script>
+<script src="script.js"></script>
 </body>
 </html>
