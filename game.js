@@ -1,38 +1,32 @@
-/**
- * GOLOLI GAME ENGINE - PURE GYRO/ACCELEROMETER TILT PHYSICS
- * Ball rests still at start and moves ONLY when the player tilts the phone!
- */
-
 let canvas, ctx;
-let gameState = 'START'; // 'START', 'PLAYING', 'GAMEOVER'
+let gameState = 'START';
 let score = 0;
 let bestScore = parseInt(localStorage.getItem('gololi_best_score') || '0', 10);
 
-// Sensor tilt angles
-let tiltX = 0; 
-let tiltY = 0; 
+// Fixed virtual height keeps scale consistent across mobile and desktop screens
+const VIRTUAL_HEIGHT = 720;
+let virtualWidth = 1280;
+let viewScale = 1;
 
-// World camera / course position
+let tiltX = 0;
+let tiltY = 0;
 let cameraX = 0;
 
-// Ball physical object
 const ball = {
-    x: 100,
-    y: 150,
+    x: 260,
+    y: VIRTUAL_HEIGHT / 2,
     vx: 0,
     vy: 0,
-    radius: 15,
-    innerRadius: 6,
-    friction: 0.985, // Very slippery floor friction
-    accelMultiplier: 0.35
+    radius: 26,
+    innerRadius: 9,
+    friction: 0.985,
+    accelMultiplier: 0.65
 };
 
-// Static world obstacles (obstacles stay fixed in space; player drives through them)
 let obstacles = [];
-const gapHeight = 130;
-const obstacleSpacing = 280;
+const gapHeight = 230;
+const obstacleSpacing = 440;
 
-// UI references
 const startScreen = document.getElementById('startScreen');
 const gameOverScreen = document.getElementById('gameOverScreen');
 const howToModal = document.getElementById('howToModal');
@@ -49,30 +43,35 @@ const btnHowToPlay = document.getElementById('btnHowToPlay');
 const btnCloseModal = document.getElementById('btnCloseModal');
 const btnTryAgain = document.getElementById('btnTryAgain');
 
-window.onload = function() {
+window.onload = function () {
     canvas = document.getElementById('gameCanvas');
     ctx = canvas.getContext('2d');
 
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
-    window.addEventListener('orientationchange', checkOrientation);
+    window.addEventListener('orientationchange', resizeCanvas);
 
     menuBestScore.innerText = bestScore;
 
-    btnPlay.addEventListener('click', startGame);
+    btnPlay.addEventListener('click', requestSensorAndStart);
     btnHowToPlay.addEventListener('click', () => howToModal.classList.remove('hidden'));
     btnCloseModal.addEventListener('click', () => howToModal.classList.add('hidden'));
     btnTryAgain.addEventListener('click', startGame);
-
-    setupTiltSensors();
-    checkOrientation();
 
     requestAnimationFrame(gameLoop);
 };
 
 function resizeCanvas() {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssWidth = window.innerWidth;
+    const cssHeight = window.innerHeight;
+
+    canvas.width = Math.max(1, Math.floor(cssWidth * dpr));
+    canvas.height = Math.max(1, Math.floor(cssHeight * dpr));
+
+    viewScale = canvas.height / VIRTUAL_HEIGHT;
+    virtualWidth = canvas.width / viewScale;
+
     checkOrientation();
 }
 
@@ -85,50 +84,47 @@ function checkOrientation() {
     }
 }
 
-function setupTiltSensors() {
+async function requestSensorAndStart() {
     if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        btnPlay.addEventListener('click', async () => {
-            try {
-                const permissionState = await DeviceOrientationEvent.requestPermission();
-                if (permissionState === 'granted') {
-                    window.addEventListener('deviceorientation', handleOrientation);
-                }
-            } catch (e) {
-                console.warn("Sensor permission request failed:", e);
+        try {
+            const permission = await DeviceOrientationEvent.requestPermission();
+            if (permission === 'granted') {
+                window.addEventListener('deviceorientation', handleOrientation, true);
             }
-        }, { once: true });
+        } catch (err) {
+            console.warn('DeviceOrientation permission error:', err);
+        }
     } else {
-        window.addEventListener('deviceorientation', handleOrientation);
+        window.addEventListener('deviceorientation', handleOrientation, true);
     }
+
+    startGame();
 }
 
 function handleOrientation(event) {
-    let b = event.beta || 0; 
-    let g = event.gamma || 0;
+    let beta = event.beta || 0;
+    let gamma = event.gamma || 0;
 
-    // In landscape mode: 
-    // Inclinating front/back (beta) moves up/down or back/forward
-    // Inclinating left/right (gamma) rolls left/right
     if (window.innerWidth > window.innerHeight) {
-        tiltX = g / 20;               // Left/Right tilt
-        tiltY = (b - 30) / 20;        // Front/Back tilt (offsetting normal holding posture)
+        tiltX = gamma / 15;
+        tiltY = (beta - 25) / 15;
     } else {
-        tiltX = g / 20;
-        tiltY = b / 20;
+        tiltX = gamma / 15;
+        tiltY = beta / 15;
     }
 }
 
 function generateInitialCourse() {
     obstacles = [];
-    let startX = 400;
-    for (let i = 0; i < 50; i++) {
-        const minH = 60;
-        const maxH = canvas.height - gapHeight - minH;
+    const startX = 680;
+    for (let i = 0; i < 60; i++) {
+        const minH = 80;
+        const maxH = VIRTUAL_HEIGHT - gapHeight - minH;
         const topH = Math.floor(Math.random() * (maxH - minH + 1)) + minH;
 
         obstacles.push({
             x: startX + (i * obstacleSpacing),
-            width: 55,
+            width: 96,
             topHeight: topH,
             bottomY: topH + gapHeight,
             passed: false
@@ -141,11 +137,13 @@ function startGame() {
         screen.orientation.lock('landscape').catch(() => {});
     }
 
-    // Place ball AT REST near starting area
-    ball.x = 150;
-    ball.y = canvas.height / 2;
+    // Marble starts completely still
+    ball.x = 260;
+    ball.y = VIRTUAL_HEIGHT / 2;
     ball.vx = 0;
     ball.vy = 0;
+    tiltX = 0;
+    tiltY = 0;
     cameraX = 0;
 
     generateInitialCourse();
@@ -162,7 +160,9 @@ function startGame() {
 }
 
 function gameLoop() {
+    ctx.save();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(viewScale, viewScale);
 
     if (gameState === 'PLAYING') {
         updatePhysics();
@@ -171,39 +171,34 @@ function gameLoop() {
         drawPixelGrid();
     }
 
+    ctx.restore();
     requestAnimationFrame(gameLoop);
 }
 
 function updatePhysics() {
-    // Ball acceleration ONLY comes from phone tilt (No automatic forces!)
     ball.vx += tiltX * ball.accelMultiplier;
     ball.vy += tiltY * ball.accelMultiplier;
 
-    // Apply low friction (slippery floor)
     ball.vx *= ball.friction;
     ball.vy *= ball.friction;
 
-    // Update Ball coordinates
     ball.x += ball.vx;
     ball.y += ball.vy;
 
-    // Smooth horizontal scrolling camera follows ball progress
-    if (ball.x - cameraX > canvas.width * 0.4) {
-        cameraX = ball.x - canvas.width * 0.4;
-    } else if (ball.x - cameraX < canvas.width * 0.15 && cameraX > 0) {
-        cameraX = Math.max(0, ball.x - canvas.width * 0.15);
+    if (ball.x - cameraX > virtualWidth * 0.4) {
+        cameraX = ball.x - virtualWidth * 0.4;
+    } else if (ball.x - cameraX < virtualWidth * 0.15 && cameraX > 0) {
+        cameraX = Math.max(0, ball.x - virtualWidth * 0.15);
     }
 
-    // Boundary collision check (Fell off top/bottom screen edges or went too far back)
-    if (ball.y - ball.radius < 0 || ball.y + ball.radius > canvas.height || (ball.x - ball.radius < cameraX - 50)) {
-        triggerGameOver("Umedondoka nje ya sakafu au skrini!");
+    if (ball.y - ball.radius < 0 || ball.y + ball.radius > VIRTUAL_HEIGHT || (ball.x - ball.radius < cameraX - 60)) {
+        triggerGameOver("Fell off the screen boundary!");
         return;
     }
 
-    // Check collision with obstacles & calculate score
     for (let obs of obstacles) {
         if (checkBallObstacleCollision(ball, obs)) {
-            triggerGameOver("Umegonga kihunzi!");
+            triggerGameOver("Hit an obstacle wall!");
             return;
         }
 
@@ -216,14 +211,8 @@ function updatePhysics() {
 }
 
 function checkBallObstacleCollision(b, obs) {
-    // Top pipe box
-    if (circleRectCollision(b.x, b.y, b.radius, obs.x, 0, obs.width, obs.topHeight)) {
-        return true;
-    }
-    // Bottom pipe box
-    if (circleRectCollision(b.x, b.y, b.radius, obs.x, obs.bottomY, obs.width, canvas.height - obs.bottomY)) {
-        return true;
-    }
+    if (circleRectCollision(b.x, b.y, b.radius, obs.x, 0, obs.width, obs.topHeight)) return true;
+    if (circleRectCollision(b.x, b.y, b.radius, obs.x, obs.bottomY, obs.width, VIRTUAL_HEIGHT - obs.bottomY)) return true;
     return false;
 }
 
@@ -249,27 +238,23 @@ function drawWorld() {
 function drawBall() {
     ctx.save();
 
-    // Red glow
     ctx.shadowColor = '#FF0055';
-    ctx.shadowBlur = 10;
+    ctx.shadowBlur = 16;
 
-    // Outer Red Marble Body
     ctx.fillStyle = '#FF3355';
     ctx.beginPath();
     ctx.arc(Math.round(ball.x), Math.round(ball.y), ball.radius, 0, Math.PI * 2);
     ctx.fill();
 
-    // Pixel Art Shadow
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#B30024';
     ctx.beginPath();
-    ctx.arc(Math.round(ball.x) + 2, Math.round(ball.y) + 2, ball.radius - 3, 0, Math.PI * 2);
+    ctx.arc(Math.round(ball.x) + 4, Math.round(ball.y) + 4, ball.radius - 5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Inner White Center Dot (Matches your exact spec)
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(Math.round(ball.x) - 2, Math.round(ball.y) - 2, ball.innerRadius, 0, Math.PI * 2);
+    ctx.arc(Math.round(ball.x) - 4, Math.round(ball.y) - 4, ball.innerRadius, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -278,27 +263,24 @@ function drawBall() {
 function drawObstacles() {
     ctx.fillStyle = '#FFFFFF';
     ctx.strokeStyle = '#DDDDDD';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 4;
 
     obstacles.forEach(obs => {
         const pxX = Math.round(obs.x);
         const pxWidth = Math.round(obs.width);
         const pxTopH = Math.round(obs.topHeight);
         const pxBotY = Math.round(obs.bottomY);
-        const pxBotH = Math.round(canvas.height - obs.bottomY);
+        const pxBotH = Math.round(VIRTUAL_HEIGHT - obs.bottomY);
 
-        // Draw Top White Obstacle
         ctx.fillRect(pxX, 0, pxWidth, pxTopH);
         ctx.strokeRect(pxX, 0, pxWidth, pxTopH);
 
-        // Draw Bottom White Obstacle
         ctx.fillRect(pxX, pxBotY, pxWidth, pxBotH);
         ctx.strokeRect(pxX, pxBotY, pxWidth, pxBotH);
 
-        // Pixel Border Highlights
         ctx.fillStyle = '#E6E6E6';
-        ctx.fillRect(pxX - 3, pxTopH - 12, pxWidth + 6, 12);
-        ctx.fillRect(pxX - 3, pxBotY, pxWidth + 6, 12);
+        ctx.fillRect(pxX - 4, pxTopH - 18, pxWidth + 8, 18);
+        ctx.fillRect(pxX - 4, pxBotY, pxWidth + 8, 18);
         ctx.fillStyle = '#FFFFFF';
     });
 }
@@ -306,18 +288,18 @@ function drawObstacles() {
 function drawPixelGrid() {
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
     ctx.lineWidth = 1;
-    const gridSize = 40;
+    const gridSize = 64;
 
     const startX = Math.floor(cameraX / gridSize) * gridSize;
-    const endX = startX + canvas.width + gridSize;
+    const endX = startX + virtualWidth + gridSize;
 
     for (let x = startX; x < endX; x += gridSize) {
         ctx.beginPath();
         ctx.moveTo(x, 0);
-        ctx.lineTo(x, canvas.height);
+        ctx.lineTo(x, VIRTUAL_HEIGHT);
         ctx.stroke();
     }
-    for (let y = 0; y < canvas.height; y += gridSize) {
+    for (let y = 0; y < VIRTUAL_HEIGHT; y += gridSize) {
         ctx.beginPath();
         ctx.moveTo(startX, y);
         ctx.lineTo(endX, y);
