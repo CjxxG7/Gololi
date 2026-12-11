@@ -1,121 +1,53 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<title>GOLOLI</title>
-<link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>GOLOLI · tilt marble</title>
+  <link rel="stylesheet" href="style.css">
 </head>
-
 <body>
+  <canvas id="gameCanvas"></canvas>
 
-<canvas id="gameCanvas"></canvas>
-
-<!-- HUD -->
-<div id="hud" class="hidden">
-    <div class="hud-box">
-        <div class="hud-label">SCORE</div>
-        <div class="hud-value" id="scoreDisplay">0</div>
+  <!-- UI overlays (pixel-perfect, minimal) -->
+  <div id="orientationOverlay" class="overlay hidden">
+    <div class="pixel-panel">
+      <p class="rotate-icon">↻</p>
+      <p class="overlay-text">ROTATE TO LANDSCAPE</p>
     </div>
+  </div>
 
-    <div class="hud-box">
-        <div class="hud-label">BEST</div>
-        <div class="hud-value" id="bestDisplay">0</div>
+  <div id="permissionOverlay" class="overlay hidden">
+    <div class="pixel-panel">
+      <p class="overlay-text">SENSORS REQUIRED</p>
+      <p class="small-text">Tilt to roll. Tap below.</p>
+      <button id="requestSensorBtn" class="pixel-btn">ALLOW</button>
     </div>
-</div>
+  </div>
 
-<div id="sensorStatus" class="hidden">
-    TILT YOUR PHONE TO MOVE
-</div>
-
-<!-- START -->
-<div id="startScreen" class="screen">
-
-    <div class="logo"><span></span></div>
-
-    <h1>GOLOLI</h1>
-
-    <p>
-        Tilt your phone to control the marble.
-        Avoid obstacles and stay on the track.
-    </p>
-
-    <div class="panel">
-        <div class="hud-label">BEST SCORE</div>
-        <div class="hud-value" id="menuBest">0</div>
+  <div id="menuOverlay" class="overlay">
+    <div class="pixel-panel">
+      <h1 class="game-title">GOLOLI</h1>
+      <button id="playBtn" class="pixel-btn">PLAY</button>
+      <p class="small-text" id="menuHint">TILT · ROLL · AVOID</p>
     </div>
+  </div>
 
-    <button class="primary" id="playButton">
-        PLAY GAME
-    </button>
-
-    <button class="secondary" id="howButton">
-        HOW TO PLAY
-    </button>
-
-</div>
-
-<!-- HOW TO PLAY -->
-<div id="howScreen" class="screen hidden">
-
-    <h2>HOW TO PLAY</h2>
-
-    <p>
-        1. Hold your phone horizontally.<br><br>
-        2. Keep the phone still when the game begins
-        to calibrate the controls.<br><br>
-        3. Raise the back of your phone to move
-        the marble forward.<br><br>
-        4. Tilt left or right to steer the marble.<br><br>
-        5. Avoid white obstacles and do not fall
-        off the track.
-    </p>
-
-    <button class="primary" id="closeHow">
-        GOT IT
-    </button>
-
-</div>
-
-<!-- ORIENTATION -->
-<div id="orientationScreen" class="screen hidden">
-
-    <h2>ROTATE YOUR PHONE</h2>
-
-    <p>
-        Please hold your phone horizontally
-        to play GOLOLI.
-    </p>
-
-</div>
-
-<!-- GAME OVER -->
-<div id="gameOverScreen" class="screen hidden">
-
-    <h2>GAME OVER</h2>
-
-    <p id="gameOverReason">You hit an obstacle!</p>
-
-    <div class="panel">
-        <div class="hud-label">SCORE</div>
-        <div class="hud-value" id="finalScore">0</div>
-
-        <br>
-
-        <div class="hud-label">BEST SCORE</div>
-        <div class="hud-value" id="finalBest">0</div>
+  <div id="gameOverOverlay" class="overlay hidden">
+    <div class="pixel-panel">
+      <p class="go-title">GAME OVER</p>
+      <p class="score-line">SCORE <span id="finalScore">0</span></p>
+      <p class="score-line">BEST <span id="bestScore">0</span></p>
+      <p id="newBestBadge" class="new-best hidden">NEW BEST!</p>
+      <button id="retryBtn" class="pixel-btn">RETRY</button>
     </div>
+  </div>
 
-    <button class="primary" id="retryButton">
-        TRY AGAIN
-    </button>
+  <div id="tutorialHint" class="tutorial hidden">TILT PHONE GENTLY TO ROLL — AVOID PILLARS & WALLS</div>
 
-    <button class="secondary" id="menuButton">
-        MAIN MENU
-    </button>
+  <!-- mute toggle (top-right, tiny) -->
+  <button id="muteToggle" class="mute-btn" aria-label="mute">🔊</button>
 
-</div>
-
-<script src="game.js" defer></script>
+  <script src="game.js"></script>
 </body>
 </html>

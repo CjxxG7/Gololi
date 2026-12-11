@@ -1,885 +1,726 @@
-"use strict";
+// game.js — GOLOLI endless tilt marble
+(function() {
+  "use strict";
 
-/* =================================
-   GOLOLI GAME ENGINE
-================================= */
+  // ---------- CANVAS & PIXEL SETUP ----------
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  // use a virtual low-res pixel buffer? We'll draw crisp with scaled coords.
+  // For true pixel art we keep coordinates integer-ish, draw with no smoothing.
+  ctx.imageSmoothingEnabled = false;
 
-const canvas = document.getElementById("gameCanvas");
-const ctx = canvas.getContext("2d");
+  let viewWidth = 0, viewHeight = 0;
+  // logical game world dimensions (we keep camera in "world" units)
+  // we design for a landscape view; base world scale: 480x320 (classic)
+  const WORLD_W = 480;
+  const WORLD_H = 320;
+  // we'll scale the canvas to fit while preserving pixel ratio? Actually simpler:
+  // Use canvas full res, but draw with coordinates scaled from world to screen.
+  // We'll use a camera that follows marble along x.
 
-const $ = id => document.getElementById(id);
+  // ---------- GAME STATE ----------
+  const State = {
+    MENU: 'menu',
+    PLAYING: 'playing',
+    GAMEOVER: 'gameover',
+    ORIENTATION: 'orientation',
+    PERMISSION: 'permission'
+  };
+  let currentState = State.MENU;
 
-let gameState = "START";
-
-let screenWidth = 0;
-let screenHeight = 0;
-let dpr = 1;
-
-const WORLD_HEIGHT = 720;
-
-let worldWidth = 1280;
-let cameraX = 0;
-
-let score = 0;
-
-let bestScore = 0;
-
-try {
-    bestScore = Number(
-        localStorage.getItem("gololi_best_score") || 0
-    );
-} catch (e) {
-    bestScore = 0;
-}
-
-$("bestDisplay").textContent = bestScore;
-$("menuBest").textContent = bestScore;
-
-/* =================================
-   PHYSICS SETTINGS
-================================= */
-
-const physics = {
-    acceleration: 950,
-    friction: 2.2,
-    maxSpeed: 650,
-    deadZone: 2.5,
-    maxTilt: 25,
-    sensitivity: 1.0
-};
-
-const ball = {
-    x: 260,
-    y: WORLD_HEIGHT / 2,
-
+  // marble (player)
+  const marble = {
+    x: 80,          // world x
+    y: 160,         // world y
     vx: 0,
     vy: 0,
+    radius: 6,      // pixel radius
+    baseSpeedCap: 230 // px/s
+  };
 
-    radius: 24,
+  // camera
+  let cameraX = 0;
 
-    // Forward movement is world X.
-    // Side movement is world Y.
-};
+  // obstacles (pillars)
+  let pillars = [];          // array of { x, gapY, gapHeight, passed, moving?, moveDir?, moveSpeed?, moveOffset? }
+  const PILLAR_WIDTH = 16;
+  const PILLAR_SPACING = 100; // world px between pillar pairs
+  const GAP_HEIGHT = 80;      // vertical gap size
+  let lastPillarX = 0;        // to spawn continuously
 
-/* =================================
-   SENSOR SYSTEM
-================================= */
+  // scoring & progress
+  let score = 0;
+  let bestScore = parseInt(localStorage.getItem('gololi_best') || '0', 10);
+  let newBestAchieved = false;
+  let gameOverFlag = false;
 
-let sensorAvailable = false;
-let sensorListening = false;
+  // tutorial
+  let tutorialShown = localStorage.getItem('gololi_tutorial_shown') === 'true';
+  let tutorialVisible = false;
+  let tutorialFadeTimer = null;
 
-let sensorX = 0;
-let sensorY = 0;
+  // sensor data
+  let tiltX = 0;       // -1 .. 1  (left/right)
+  let tiltY = 0;       // -1 .. 1  (up/down)
+  let sensorPermissionGranted = false;
+  let sensorAvailable = false;
 
-let neutralX = 0;
-let neutralY = 0;
+  // orientation
+  let isLandscape = false;
 
-let calibrationSamples = [];
-let calibrationTime = 0;
-let calibrating = false;
+  // audio
+  let audioCtx = null;
+  let muted = false;
 
-let currentTiltX = 0;
-let currentTiltY = 0;
+  // flags
+  let gameStarted = false;        // true after PLAY pressed and sensors ready
+  let firstMovementDone = false;
 
-function getScreenAngle() {
+  // UI elements
+  const menuOverlay = document.getElementById('menuOverlay');
+  const gameOverOverlay = document.getElementById('gameOverOverlay');
+  const orientationOverlay = document.getElementById('orientationOverlay');
+  const permissionOverlay = document.getElementById('permissionOverlay');
+  const tutorialHint = document.getElementById('tutorialHint');
+  const muteToggle = document.getElementById('muteToggle');
+  const playBtn = document.getElementById('playBtn');
+  const retryBtn = document.getElementById('retryBtn');
+  const requestSensorBtn = document.getElementById('requestSensorBtn');
+  const finalScoreEl = document.getElementById('finalScore');
+  const bestScoreEl = document.getElementById('bestScore');
+  const newBestBadge = document.getElementById('newBestBadge');
 
-    if (screen.orientation &&
-        typeof screen.orientation.angle === "number") {
-        return screen.orientation.angle;
+  // ---------- RESIZE / VIEWPORT ----------
+  function resizeCanvas() {
+    viewWidth = window.innerWidth;
+    viewHeight = window.innerHeight;
+    canvas.width = viewWidth;
+    canvas.height = viewHeight;
+    // check orientation (landscape = width > height)
+    isLandscape = viewWidth > viewHeight;
+    // if not landscape and game is in PLAYING or menu? we show orientation overlay
+    updateOrientationOverlay();
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  function updateOrientationOverlay() {
+    if (!isLandscape && (currentState === State.PLAYING || currentState === State.GAMEOVER || currentState === State.MENU)) {
+      orientationOverlay.classList.remove('hidden');
+    } else {
+      orientationOverlay.classList.add('hidden');
     }
+  }
 
-    return window.orientation || 0;
-}
-
-function convertSensorAxes(beta, gamma) {
-
-    const angle = getScreenAngle();
-    const radians = angle * Math.PI / 180;
-
-    // Convert device axes into screen-relative axes.
-    const x = gamma * Math.cos(radians)
-             + beta * Math.sin(radians);
-
-    const y = -gamma * Math.sin(radians)
-             + beta * Math.cos(radians);
-
-    return { x, y };
-}
-
-function handleOrientation(event) {
-
-    if (event.beta === null || event.gamma === null) {
-        return;
+  // ---------- AUDIO (8-bit web audio) ----------
+  function initAudio() {
+    if (audioCtx) return;
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch (e) {
+      console.warn('Web Audio not supported');
     }
+  }
 
-    const axes = convertSensorAxes(
-        event.beta,
-        event.gamma
-    );
+  function playCoinSound() {
+    if (!audioCtx || muted) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1320, now + 0.08);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
 
-    sensorX = axes.x;
-    sensorY = axes.y;
+  function playHitSound() {
+    if (!audioCtx || muted) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(80, now + 0.2);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.35);
+  }
 
-    sensorAvailable = true;
-
-    if (calibrating) {
-
-        calibrationSamples.push({
-            x: sensorX,
-            y: sensorY
+  // ---------- DEVICE ORIENTATION / MOTION ----------
+  function requestSensorPermission() {
+    if (typeof DeviceOrientationEvent !== 'undefined' &&
+        typeof DeviceOrientationEvent.requestPermission === 'function') {
+      // iOS 13+ requires user gesture
+      DeviceOrientationEvent.requestPermission()
+        .then(response => {
+          if (response === 'granted') {
+            sensorPermissionGranted = true;
+            sensorAvailable = true;
+            window.addEventListener('deviceorientation', handleOrientation);
+            hidePermissionOverlay();
+            startAfterSensors();
+          } else {
+            showPermissionOverlay();
+          }
+        })
+        .catch(() => {
+          showPermissionOverlay();
         });
+    } else {
+      // Non-iOS or older
+      if (window.DeviceOrientationEvent) {
+        sensorPermissionGranted = true;
+        sensorAvailable = true;
+        window.addEventListener('deviceorientation', handleOrientation);
+        hidePermissionOverlay();
+        startAfterSensors();
+      } else {
+        // No sensor support
+        showPermissionOverlay();
+      }
+    }
+  }
 
-        const elapsed = performance.now() - calibrationTime;
+  function handleOrientation(event) {
+    if (!sensorPermissionGranted) return;
+    // gamma: left/right (-90 to 90), beta: front/back (-180 to 180)
+    let gamma = event.gamma || 0; // left-right
+    let beta = event.beta || 0;   // front-back
 
-        if (elapsed >= 700) {
+    // Normalize to -1..1 with a dead zone and clamp
+    const dead = 3;
+    let gx = Math.max(-1, Math.min(1, (gamma - (gamma > 0 ? dead : -dead)) / 45));
+    let gy = Math.max(-1, Math.min(1, (beta - (beta > 0 ? dead : -dead)) / 45));
+    // clamp to [-1,1]
+    tiltX = Math.max(-1, Math.min(1, gx));
+    tiltY = Math.max(-1, Math.min(1, gy));
+  }
 
-            const samples = calibrationSamples;
+  function showPermissionOverlay() {
+    permissionOverlay.classList.remove('hidden');
+    menuOverlay.classList.add('hidden');
+    gameOverOverlay.classList.add('hidden');
+    currentState = State.PERMISSION;
+  }
 
-            neutralX = samples.reduce(
-                (sum, p) => sum + p.x, 0
-            ) / samples.length;
+  function hidePermissionOverlay() {
+    permissionOverlay.classList.add('hidden');
+  }
 
-            neutralY = samples.reduce(
-                (sum, p) => sum + p.y, 0
-            ) / samples.length;
+  function startAfterSensors() {
+    // After sensors ready, check landscape first
+    if (!isLandscape) {
+      orientationOverlay.classList.remove('hidden');
+      menuOverlay.classList.add('hidden');
+      currentState = State.ORIENTATION;
+      // we wait for orientation change
+      return;
+    }
+    // landscape & sensors ready -> go to menu or auto start?
+    if (currentState === State.PERMISSION) {
+      // permission was requested from menu; show menu now
+      menuOverlay.classList.remove('hidden');
+      currentState = State.MENU;
+    }
+  }
 
-            calibrating = false;
-
-            calibrationSamples = [];
-
-            currentTiltX = 0;
-            currentTiltY = 0;
-
-            $("sensorStatus").textContent =
-                "TILT YOUR PHONE TO MOVE";
+  // Orientation listener: when landscape becomes true and we were in ORIENTATION state, go to menu
+  function checkOrientationAndResume() {
+    if (isLandscape) {
+      if (currentState === State.ORIENTATION) {
+        orientationOverlay.classList.add('hidden');
+        // if sensors not yet granted, request
+        if (!sensorPermissionGranted) {
+          requestSensorPermission();
+          // after permission request, menu will show via startAfterSensors
+        } else {
+          menuOverlay.classList.remove('hidden');
+          currentState = State.MENU;
         }
+      }
+    } else {
+      if (currentState === State.PLAYING || currentState === State.GAMEOVER) {
+        // show orientation overlay but pause game? We'll just overlay
+        orientationOverlay.classList.remove('hidden');
+        // game continues but we might want to pause? Not required; we'll pause updating by state check.
+      }
     }
-}
+  }
+  // call this on orientation change/resize
+  window.addEventListener('orientationchange', () => {
+    setTimeout(() => {
+      resizeCanvas();
+      checkOrientationAndResume();
+    }, 200);
+  });
+  window.addEventListener('resize', () => {
+    resizeCanvas();
+    checkOrientationAndResume();
+  });
 
-function startSensor() {
-
-    if (sensorListening) {
-        return Promise.resolve(true);
-    }
-
-    return new Promise(async resolve => {
-
-        if (!("DeviceOrientationEvent" in window)) {
-            resolve(false);
-            return;
-        }
-
-        try {
-
-            if (typeof DeviceOrientationEvent.requestPermission === "function") {
-
-                const permission =
-                    await DeviceOrientationEvent.requestPermission();
-
-                if (permission !== "granted") {
-                    resolve(false);
-                    return;
-                }
-            }
-
-            window.addEventListener(
-                "deviceorientation",
-                handleOrientation,
-                true
-            );
-
-            sensorListening = true;
-
-            // Wait briefly for the first sensor reading.
-            setTimeout(() => {
-                resolve(sensorAvailable);
-            }, 500);
-
-        } catch (error) {
-
-            console.error("Sensor error:", error);
-            resolve(false);
-        }
-    });
-}
-
-/* =================================
-   CALIBRATION
-================================= */
-
-function startCalibration() {
-
-    calibrationSamples = [];
-    calibrationTime = performance.now();
-
-    calibrating = true;
-
-    currentTiltX = 0;
-    currentTiltY = 0;
-
-    $("sensorStatus").textContent =
-        "KEEP PHONE STILL - CALIBRATING...";
-}
-
-function getDeadZone(value) {
-
-    const absolute = Math.abs(value);
-
-    if (absolute < physics.deadZone) {
-        return 0;
-    }
-
-    const adjusted = absolute - physics.deadZone;
-
-    return Math.sign(value) *
-        Math.min(adjusted / physics.maxTilt, 1);
-}
-
-/* =================================
-   COURSE GENERATION
-================================= */
-
-let obstacles = [];
-
-const GAP_HEIGHT = 260;
-const OBSTACLE_WIDTH = 85;
-const OBSTACLE_SPACING = 420;
-
-function generateObstacle(x) {
-
-    const margin = 55;
-
-    const available =
-        WORLD_HEIGHT - GAP_HEIGHT - margin * 2;
-
-    const topHeight =
-        margin + Math.random() * available;
-
-    return {
-        x: x,
-        width: OBSTACLE_WIDTH,
-        topHeight: topHeight,
-        bottomY: topHeight + GAP_HEIGHT,
-        passed: false
-    };
-}
-
-function generateCourse() {
-
-    obstacles = [];
-
-    for (let i = 0; i < 10; i++) {
-
-        obstacles.push(
-            generateObstacle(680 + i * OBSTACLE_SPACING)
-        );
-    }
-}
-
-function maintainCourse() {
-
-    const last = obstacles[obstacles.length - 1];
-
-    if (!last) return;
-
-    if (last.x < ball.x + worldWidth * 2) {
-
-        obstacles.push(
-            generateObstacle(last.x + OBSTACLE_SPACING)
-        );
-    }
-
-    // Remove obstacles far behind the camera.
-    obstacles = obstacles.filter(
-        obs => obs.x + obs.width > cameraX - 300
-    );
-}
-
-/* =================================
-   START GAME
-================================= */
-
-async function startGame() {
-
-    if (window.innerHeight > window.innerWidth) {
-
-        $("orientationScreen").classList.remove("hidden");
-        return;
-    }
-
-    $("orientationScreen").classList.add("hidden");
-
-    // Ask the browser to lock landscape when supported.
-    if (screen.orientation &&
-        screen.orientation.lock) {
-
-        try {
-            await screen.orientation.lock("landscape");
-        } catch (error) {
-            console.log("Orientation lock unavailable.");
-        }
-    }
-
-    $("startScreen").classList.add("hidden");
-    $("gameOverScreen").classList.add("hidden");
-    $("howScreen").classList.add("hidden");
-
-    $("hud").classList.remove("hidden");
-    $("sensorStatus").classList.remove("hidden");
-
-    ball.x = 260;
-    ball.y = WORLD_HEIGHT / 2;
-
-    ball.vx = 0;
-    ball.vy = 0;
-
+  // ---------- GAME INIT / RESET ----------
+  function resetGame() {
+    // reset marble
+    marble.x = 80;
+    marble.y = 160;
+    marble.vx = 0;
+    marble.vy = 0;
     cameraX = 0;
-
     score = 0;
-
-    $("scoreDisplay").textContent = "0";
-
-    generateCourse();
-
-    gameState = "PLAYING";
-
-    const ready = await startSensor();
-
-    if (!ready) {
-
-        triggerGameOver(
-            "Motion sensors are unavailable. Please use a supported mobile browser and allow sensor access."
-        );
-
-        return;
+    newBestAchieved = false;
+    gameOverFlag = false;
+    firstMovementDone = false;
+    pillars = [];
+    lastPillarX = 200; // start spawning a bit ahead
+    // spawn initial pillars
+    for (let i = 0; i < 3; i++) {
+      spawnPillar(lastPillarX);
+      lastPillarX += PILLAR_SPACING;
     }
-
-    startCalibration();
-}
-
-/* =================================
-   PHYSICS ENGINE
-================================= */
-
-function updatePhysics(dt) {
-
-    if (calibrating || !sensorAvailable) {
-        return;
+    // tutorial visibility
+    if (!tutorialShown) {
+      tutorialVisible = true;
+      tutorialHint.classList.remove('hidden');
+      tutorialHint.classList.remove('fade-out');
+    } else {
+      tutorialVisible = false;
+      tutorialHint.classList.add('hidden');
     }
+  }
 
-    // Sensor displacement relative to calibrated position.
-    const rawX = sensorX - neutralX;
-    const rawY = sensorY - neutralY;
-
-    const normalizedX = getDeadZone(rawX);
-    const normalizedY = getDeadZone(rawY);
-
-    /*
-       Forward control = X.
-       Side control = Y.
-
-       If your device reports a reversed axis,
-       change the sign of that axis here.
-    */
-
-    const targetX =
-        normalizedX * physics.sensitivity;
-
-    const targetY =
-        normalizedY * physics.sensitivity;
-
-    // Smooth sensor input.
-    const smoothing = 1 - Math.exp(-10 * dt);
-
-    currentTiltX +=
-        (targetX - currentTiltX) * smoothing;
-
-    currentTiltY +=
-        (targetY - currentTiltY) * smoothing;
-
-    // Apply acceleration from tilt.
-    ball.vx +=
-        currentTiltX * physics.acceleration * dt;
-
-    ball.vy +=
-        currentTiltY * physics.acceleration * dt;
-
-    // Frame-rate independent friction.
-    const frictionFactor =
-        Math.exp(-physics.friction * dt);
-
-    ball.vx *= frictionFactor;
-    ball.vy *= frictionFactor;
-
-    // Limit speed.
-    ball.vx = Math.max(
-        -physics.maxSpeed,
-        Math.min(physics.maxSpeed, ball.vx)
-    );
-
-    ball.vy = Math.max(
-        -physics.maxSpeed,
-        Math.min(physics.maxSpeed, ball.vy)
-    );
-
-    // Move marble.
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-
-    // Camera follows marble.
-    const targetCamera =
-        Math.max(0, ball.x - worldWidth * 0.38);
-
-    cameraX +=
-        (targetCamera - cameraX) *
-        (1 - Math.exp(-4 * dt));
-
-    maintainCourse();
-
-    // Fall detection.
-    if (
-        ball.y - ball.radius < 0 ||
-        ball.y + ball.radius > WORLD_HEIGHT
-    ) {
-
-        triggerGameOver("You fell off the track!");
-        return;
-    }
-
-    // Obstacle collision and scoring.
-    for (const obs of obstacles) {
-
-        if (checkCollision(ball, obs)) {
-
-            triggerGameOver("You hit an obstacle!");
-            return;
-        }
-
-        if (
-            !obs.passed &&
-            ball.x > obs.x + obs.width
-        ) {
-
-            obs.passed = true;
-
-            score++;
-
-            $("scoreDisplay").textContent = score;
-        }
-    }
-}
-
-/* =================================
-   COLLISION DETECTION
-================================= */
-
-function circleRectCollision(
-    cx, cy, radius,
-    rx, ry, rw, rh
-) {
-
-    const closestX = Math.max(
-        rx,
-        Math.min(cx, rx + rw)
-    );
-
-    const closestY = Math.max(
-        ry,
-        Math.min(cy, ry + rh)
-    );
-
-    const dx = cx - closestX;
-    const dy = cy - closestY;
-
-    return dx * dx + dy * dy < radius * radius;
-}
-
-function checkCollision(b, obs) {
-
-    const topCollision = circleRectCollision(
-        b.x, b.y, b.radius,
-        obs.x, 0,
-        obs.width, obs.topHeight
-    );
-
-    const bottomCollision = circleRectCollision(
-        b.x, b.y, b.radius,
-        obs.x, obs.bottomY,
-        obs.width,
-        WORLD_HEIGHT - obs.bottomY
-    );
-
-    return topCollision || bottomCollision;
-}
-
-/* =================================
-   DRAWING
-================================= */
-
-function drawBackground() {
-
-    ctx.fillStyle = "#000000";
-
-    ctx.fillRect(
-        cameraX,
-        0,
-        worldWidth + 100,
-        WORLD_HEIGHT
-    );
-
-    ctx.strokeStyle = "rgba(255,255,255,0.045)";
-    ctx.lineWidth = 1;
-
-    const gridSize = 64;
-
-    const startX =
-        Math.floor(cameraX / gridSize) * gridSize;
-
-    for (
-        let x = startX;
-        x < cameraX + worldWidth + gridSize;
-        x += gridSize
-    ) {
-
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, WORLD_HEIGHT);
-        ctx.stroke();
-    }
-
-    for (
-        let y = 0;
-        y <= WORLD_HEIGHT;
-        y += gridSize
-    ) {
-
-        ctx.beginPath();
-        ctx.moveTo(startX, y);
-        ctx.lineTo(cameraX + worldWidth + gridSize, y);
-        ctx.stroke();
-    }
-}
-
-function drawObstacles() {
-
-    obstacles.forEach(obs => {
-
-        ctx.fillStyle = "#FFFFFF";
-        ctx.strokeStyle = "#D5D5D5";
-        ctx.lineWidth = 3;
-
-        // Top wall.
-        ctx.fillRect(
-            obs.x, 0,
-            obs.width, obs.topHeight
-        );
-
-        ctx.strokeRect(
-            obs.x, 0,
-            obs.width, obs.topHeight
-        );
-
-        // Bottom wall.
-        ctx.fillRect(
-            obs.x,
-            obs.bottomY,
-            obs.width,
-            WORLD_HEIGHT - obs.bottomY
-        );
-
-        ctx.strokeRect(
-            obs.x,
-            obs.bottomY,
-            obs.width,
-            WORLD_HEIGHT - obs.bottomY
-        );
-
-        // Pixel-style wall caps.
-        ctx.fillStyle = "#CCCCCC";
-
-        ctx.fillRect(
-            obs.x - 4,
-            obs.topHeight - 14,
-            obs.width + 8,
-            14
-        );
-
-        ctx.fillRect(
-            obs.x - 4,
-            obs.bottomY,
-            obs.width + 8,
-            14
-        );
+  function spawnPillar(x) {
+    const gapY = 40 + Math.random() * (WORLD_H - GAP_HEIGHT - 80);
+    pillars.push({
+      x: x,
+      gapY: gapY,
+      gapHeight: GAP_HEIGHT,
+      passed: false,
+      moving: false,
+      moveOffset: 0,
+      moveDir: 1,
+      moveSpeed: 0,
+      moveRange: 0,
+      baseGapY: gapY
     });
-}
+  }
 
-function drawBall() {
+  // ---------- GAME LOGIC ----------
+  function updateGame(dt) {
+    if (currentState !== State.PLAYING || gameOverFlag) return;
 
-    ctx.save();
+    // 1. Apply tilt acceleration
+    const ACCEL = 900; // strong acceleration
+    const FRICTION = 0.985; // very low friction (slippery)
+    const SPEED_CAP = 280; // prevent tunneling
 
-    // Outer glow.
-    ctx.shadowColor = "#FF3355";
-    ctx.shadowBlur = 18;
+    // Only apply tilt after first movement? We allow immediate
+    let ax = tiltX * ACCEL;
+    let ay = tiltY * ACCEL;
+    // deadzone already applied in handleOrientation
+    marble.vx += ax * dt;
+    marble.vy += ay * dt;
+    // friction
+    marble.vx *= Math.pow(FRICTION, dt * 60);
+    marble.vy *= Math.pow(FRICTION, dt * 60);
+    // safety speed cap
+    const speed = Math.hypot(marble.vx, marble.vy);
+    if (speed > SPEED_CAP) {
+      marble.vx = (marble.vx / speed) * SPEED_CAP;
+      marble.vy = (marble.vy / speed) * SPEED_CAP;
+    }
 
-    ctx.fillStyle = "#FF3355";
+    // if any movement and tutorial visible -> fade it out
+    if ((Math.abs(marble.vx) > 2 || Math.abs(marble.vy) > 2) && tutorialVisible && !firstMovementDone) {
+      firstMovementDone = true;
+      fadeTutorial();
+    }
 
+    // integrate position
+    marble.x += marble.vx * dt;
+    marble.y += marble.vy * dt;
+
+    // 2. Camera follows marble horizontally (keep marble at ~1/3 from left)
+    const targetCamX = marble.x - viewWidth / (window.devicePixelRatio || 1) * 0.33;
+    // actually we'll use world-to-screen scale. We'll compute screen scaling later.
+    // For simplicity, we'll store cameraX in world units and use a scale factor.
+    // Let's define scale: we want view to show about 480 world width when landscape?
+    // We'll compute scale dynamically based on screen aspect? Let's use fixed world height scaling.
+    // Better: use world coordinate system where 1 world unit = 1 pixel on a 480x320 design.
+    // We'll draw by scaling: scale = min(viewWidth / WORLD_W, viewHeight / WORLD_H) ... but that letterboxes.
+    // For full screen, we can use scaleX = viewWidth / WORLD_W? That would stretch. 
+    // Let's keep aspect by using scale = viewHeight / WORLD_H, and show more world width if screen wider.
+    // That's fine: camera shows more horizontally.
+    // So cameraX is world x of left edge.
+    const scale = viewHeight / WORLD_H;
+    const visibleWorldWidth = viewWidth / scale;
+    // camera follows marble so marble is at 30% from left
+    const desiredCamX = marble.x - visibleWorldWidth * 0.3;
+    cameraX += (desiredCamX - cameraX) * 0.1; // smooth
+    // clamp camera so we don't see negative x? but endless forward so fine.
+    // However if marble goes backward (left) we allow camera to go left? yes.
+    // But trailing wall is game over condition later.
+
+    // 3. Bound checks: top/bottom viewport & trailing wall
+    // The marble's screen position relative to camera:
+    const marbleScreenX = (marble.x - cameraX) * scale;
+    const marbleScreenY = marble.y * scale;
+    // top/bottom = world y boundaries (0 and WORLD_H)
+    if (marble.y - marble.radius < 0 || marble.y + marble.radius > WORLD_H) {
+      triggerGameOver();
+      return;
+    }
+    // trailing wall: if marble goes left of camera by more than a margin (i.e., off-screen left)
+    // Let's say if marbleScreenX < -marble.radius * scale * 2 => game over
+    if (marbleScreenX < -20) {
+      triggerGameOver();
+      return;
+    }
+    // also if marble goes too far right? not game over per spec (only top/bottom/back walls).
+    // but forward overshoot? "or overshoots out of bounds" – forward is endless, not fail. 
+    // We'll only fail if behind viewport (left). Also if y out of bounds.
+
+    // 4. Pillar collision & scoring
+    const marbleLeft = marble.x - marble.radius;
+    const marbleRight = marble.x + marble.radius;
+    const marbleTop = marble.y - marble.radius;
+    const marbleBottom = marble.y + marble.radius;
+
+    for (let i = pillars.length - 1; i >= 0; i--) {
+      const p = pillars[i];
+      // move pillar if score>=25 and it's marked moving
+      if (p.moving && score >= 25) {
+        p.moveOffset += p.moveDir * p.moveSpeed * dt;
+        if (p.moveOffset > p.moveRange) {
+          p.moveOffset = p.moveRange;
+          p.moveDir = -1;
+        } else if (p.moveOffset < -p.moveRange) {
+          p.moveOffset = -p.moveRange;
+          p.moveDir = 1;
+        }
+        p.gapY = p.baseGapY + p.moveOffset;
+      }
+
+      // collision: pillar rectangle x range [p.x, p.x+PILLAR_WIDTH]
+      const pillarLeft = p.x;
+      const pillarRight = p.x + PILLAR_WIDTH;
+      // gap region: y from gapY to gapY+gapHeight
+      const gapTop = p.gapY;
+      const gapBottom = p.gapY + p.gapHeight;
+
+      // Check if marble intersects pillar solid parts
+      // marble x overlap?
+      const xOverlap = (marbleRight > pillarLeft && marbleLeft < pillarRight);
+      if (xOverlap) {
+        // check vertical intersection: either above gap or below gap
+        const topPillarTop = 0;
+        const topPillarBottom = gapTop;
+        const bottomPillarTop = gapBottom;
+        const bottomPillarBottom = WORLD_H;
+
+        // top pillar collision
+        if (marbleTop < topPillarBottom && marbleBottom > topPillarTop) {
+          triggerGameOver();
+          return;
+        }
+        // bottom pillar collision
+        if (marbleBottom > bottomPillarTop && marbleTop < bottomPillarBottom) {
+          triggerGameOver();
+          return;
+        }
+      }
+
+      // scoring: passed the pillar without collision
+      if (!p.passed && marbleLeft > p.x + PILLAR_WIDTH) {
+        p.passed = true;
+        score++;
+        playCoinSound();
+        // fade tutorial if visible and first obstacle cleared
+        if (tutorialVisible && score >= 1) {
+          fadeTutorial();
+        }
+      }
+
+      // remove passed pillars that are far left (cleanup)
+      if (p.x + PILLAR_WIDTH < cameraX - 100) {
+        pillars.splice(i, 1);
+      }
+    }
+
+    // 5. Spawn new pillars ahead
+    while (lastPillarX < cameraX + visibleWorldWidth + 200) {
+      spawnPillar(lastPillarX);
+      // after score >= 25, some new pillars move
+      if (score >= 25) {
+        const p = pillars[pillars.length - 1];
+        if (Math.random() < 0.6) { // 60% chance to be moving
+          p.moving = true;
+          p.moveRange = 20 + Math.random() * 30; // 20-50 px
+          p.moveSpeed = 20 + Math.random() * 20; // 20-40 px/s
+          p.moveDir = Math.random() < 0.5 ? 1 : -1;
+          p.baseGapY = p.gapY;
+          p.moveOffset = 0;
+          // ensure gap stays passable: clamp baseGapY so with range it stays within bounds
+          const minGapY = 10;
+          const maxGapY = WORLD_H - GAP_HEIGHT - 10;
+          p.baseGapY = Math.max(minGapY + p.moveRange, Math.min(maxGapY - p.moveRange, p.baseGapY));
+          p.gapY = p.baseGapY;
+        }
+      }
+      lastPillarX += PILLAR_SPACING;
+    }
+
+    // 6. Update best score & new best badge on game over only
+    // (handled in triggerGameOver)
+  }
+
+  function fadeTutorial() {
+    if (!tutorialVisible) return;
+    tutorialVisible = false;
+    tutorialHint.classList.add('fade-out');
+    setTimeout(() => {
+      tutorialHint.classList.add('hidden');
+    }, 600);
+    // mark as shown so it never appears again
+    localStorage.setItem('gololi_tutorial_shown', 'true');
+    tutorialShown = true;
+  }
+
+  function triggerGameOver() {
+    if (gameOverFlag) return;
+    gameOverFlag = true;
+    playHitSound();
+    currentState = State.GAMEOVER;
+    // update best score
+    if (score > bestScore) {
+      bestScore = score;
+      localStorage.setItem('gololi_best', bestScore);
+      newBestAchieved = true;
+    } else {
+      newBestAchieved = false;
+    }
+    finalScoreEl.textContent = score;
+    bestScoreEl.textContent = bestScore;
+    if (newBestAchieved) {
+      newBestBadge.classList.remove('hidden');
+    } else {
+      newBestBadge.classList.add('hidden');
+    }
+    gameOverOverlay.classList.remove('hidden');
+  }
+
+  // ---------- RENDERING (pixel art style) ----------
+  function render() {
+    const scale = viewHeight / WORLD_H;
+    const offsetX = -cameraX * scale;
+    // clear
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, viewWidth, viewHeight);
+
+    // helper to draw pixel-perfect rect in world coords
+    function drawWorldRect(wx, wy, ww, wh, color, glowColor, glowSize) {
+      const sx = wx * scale + offsetX;
+      const sy = wy * scale;
+      const sw = ww * scale;
+      const sh = wh * scale;
+      if (glowColor && glowSize > 0) {
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = glowSize * scale;
+      } else {
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+      }
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(sx), Math.round(sy), Math.ceil(sw), Math.ceil(sh));
+      ctx.shadowBlur = 0;
+    }
+
+    // draw pillars
+    pillars.forEach(p => {
+      const gapTop = p.gapY;
+      const gapBottom = p.gapY + p.gapHeight;
+      // top pillar
+      drawWorldRect(p.x, 0, PILLAR_WIDTH, gapTop, '#ffffff', '#ffffff', 8);
+      // bottom pillar
+      drawWorldRect(p.x, gapBottom, PILLAR_WIDTH, WORLD_H - gapBottom, '#ffffff', '#ffffff', 8);
+    });
+
+    // draw marble with glow
+    const msx = marble.x * scale + offsetX;
+    const msy = marble.y * scale;
+    const mr = marble.radius * scale;
+    ctx.shadowColor = '#ff2a2a';
+    ctx.shadowBlur = 12 * scale;
+    ctx.fillStyle = '#ff2a2a';
     ctx.beginPath();
-
-    ctx.arc(
-        ball.x,
-        ball.y,
-        ball.radius,
-        0,
-        Math.PI * 2
-    );
-
+    ctx.arc(msx, msy, mr, 0, Math.PI * 2);
+    ctx.fill();
+    // inner bright core
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ff6666';
+    ctx.beginPath();
+    ctx.arc(msx - mr*0.2, msy - mr*0.2, mr*0.5, 0, Math.PI*2);
     ctx.fill();
 
+    // reset shadow
     ctx.shadowBlur = 0;
 
-    // Dark red shading.
-    ctx.fillStyle = "#B30024";
+    // draw subtle grid? no, keep clean.
 
-    ctx.beginPath();
+    // draw score HUD in pixel style (top-left)
+    ctx.font = `bold ${Math.round(16 * scale)}px 'Courier New', monospace`;
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = '#ffffff';
+    ctx.shadowBlur = 6 * scale;
+    ctx.fillText('SCORE ' + score, 12 * scale, 24 * scale);
+    ctx.shadowBlur = 0;
+  }
 
-    ctx.arc(
-        ball.x + 5,
-        ball.y + 5,
-        ball.radius - 5,
-        0,
-        Math.PI * 2
-    );
+  // ---------- GAME LOOP ----------
+  let lastTimestamp = 0;
+  function gameLoop(now) {
+    if (!lastTimestamp) lastTimestamp = now;
+    let dt = (now - lastTimestamp) / 1000;
+    if (dt > 0.05) dt = 0.05; // clamp
+    lastTimestamp = now;
 
-    ctx.fill();
-
-    // Highlight.
-    ctx.fillStyle = "#FFFFFF";
-
-    ctx.beginPath();
-
-    ctx.arc(
-        ball.x - 7,
-        ball.y - 8,
-        7,
-        0,
-        Math.PI * 2
-    );
-
-    ctx.fill();
-
-    ctx.restore();
-}
-
-function drawWorld() {
-
-    ctx.save();
-
-    ctx.translate(-cameraX, 0);
-
-    drawBackground();
-    drawObstacles();
-    drawBall();
-
-    ctx.restore();
-}
-
-/* =================================
-   RESIZE AND RESPONSIVE CANVAS
-================================= */
-
-function resizeCanvas() {
-
-    const rect = canvas.getBoundingClientRect();
-
-    screenWidth = rect.width;
-    screenHeight = rect.height;
-
-    dpr = Math.min(
-        window.devicePixelRatio || 1,
-        2
-    );
-
-    canvas.width = Math.round(screenWidth * dpr);
-    canvas.height = Math.round(screenHeight * dpr);
-
-    // Maintain the game world aspect ratio.
-    worldWidth =
-        WORLD_HEIGHT * screenWidth / screenHeight;
-
-    checkOrientation();
-}
-
-function checkOrientation() {
-
-    const portrait =
-        window.innerHeight > window.innerWidth;
-
-    if (
-        portrait &&
-        (gameState === "PLAYING" ||
-         gameState === "START")
-    ) {
-
-        $("orientationScreen").classList.remove("hidden");
-
-    } else {
-
-        $("orientationScreen").classList.add("hidden");
+    if (currentState === State.PLAYING && !gameOverFlag) {
+      updateGame(dt);
     }
-}
-
-window.addEventListener("resize", resizeCanvas);
-
-window.addEventListener("orientationchange", () => {
-    setTimeout(resizeCanvas, 200);
-});
-
-if (screen.orientation) {
-    screen.orientation.addEventListener?.(
-        "change",
-        () => setTimeout(resizeCanvas, 200)
-    );
-}
-
-/* =================================
-   GAME OVER
-================================= */
-
-function triggerGameOver(reason) {
-
-    if (gameState !== "PLAYING") return;
-
-    gameState = "GAME_OVER";
-
-    if (score > bestScore) {
-
-        bestScore = score;
-
-        try {
-            localStorage.setItem(
-                "gololi_best_score",
-                bestScore
-            );
-        } catch (e) {
-            console.warn("Could not save best score.");
-        }
-    }
-
-    $("finalScore").textContent = score;
-    $("finalBest").textContent = bestScore;
-
-    $("menuBest").textContent = bestScore;
-    $("bestDisplay").textContent = bestScore;
-
-    $("gameOverReason").textContent = reason;
-
-    $("hud").classList.add("hidden");
-    $("sensorStatus").classList.add("hidden");
-
-    $("gameOverScreen").classList.remove("hidden");
-}
-
-/* =================================
-   GAME LOOP
-================================= */
-
-let previousTime = 0;
-
-function gameLoop(timestamp) {
-
-    if (!previousTime) {
-        previousTime = timestamp;
-    }
-
-    // Delta time, limited to avoid huge jumps after tab suspension.
-    const dt = Math.min(
-        (timestamp - previousTime) / 1000,
-        0.033
-    );
-
-    previousTime = timestamp;
-
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    ctx.clearRect(
-        0, 0,
-        screenWidth,
-        screenHeight
-    );
-
-    if (gameState === "PLAYING") {
-
-        updatePhysics(dt);
-
-        // Fit the virtual world into the screen.
-        const scale = screenHeight / WORLD_HEIGHT;
-
-        ctx.save();
-
-        ctx.scale(scale, scale);
-
-        drawWorld();
-
-        ctx.restore();
-
-    } else {
-
-        ctx.fillStyle = "#000000";
-
-        ctx.fillRect(
-            0, 0,
-            screenWidth,
-            screenHeight
-        );
-    }
+    render();
 
     requestAnimationFrame(gameLoop);
-}
+  }
 
-/* =================================
-   BUTTON EVENTS
-================================= */
-
-$("playButton").addEventListener(
-    "click",
-    startGame
-);
-
-$("howButton").addEventListener(
-    "click",
-    () => $("howScreen").classList.remove("hidden")
-);
-
-$("closeHow").addEventListener(
-    "click",
-    () => $("howScreen").classList.add("hidden")
-);
-
-$("retryButton").addEventListener(
-    "click",
-    startGame
-);
-
-$("menuButton").addEventListener(
-    "click",
-    () => {
-
-        gameState = "START";
-
-        $("gameOverScreen").classList.add("hidden");
-        $("hud").classList.add("hidden");
-        $("sensorStatus").classList.add("hidden");
-
-        $("startScreen").classList.remove("hidden");
-
-        checkOrientation();
+  // ---------- EVENT LISTENERS (UI) ----------
+  playBtn.addEventListener('click', () => {
+    initAudio();
+    // hide menu
+    menuOverlay.classList.add('hidden');
+    // check landscape
+    if (!isLandscape) {
+      orientationOverlay.classList.remove('hidden');
+      currentState = State.ORIENTATION;
+      return;
     }
-);
+    // check sensor permission
+    if (!sensorPermissionGranted) {
+      // request permission
+      requestSensorPermission();
+      // after permission granted, startAfterSensors will show menu again? But we want to start game.
+      // We'll set a flag: after permission, auto start.
+      // Modify requestSensorPermission to accept callback? simpler: store pending start.
+      pendingStartAfterPermission = true;
+      return;
+    }
+    // sensors already ready, start game
+    startGame();
+  });
 
-/* =================================
-   INITIALIZE
-================================= */
+  let pendingStartAfterPermission = false;
 
-resizeCanvas();
+  // override startAfterSensors to handle pending start
+  const originalStartAfterSensors = startAfterSensors;
+  startAfterSensors = function() {
+    if (pendingStartAfterPermission) {
+      pendingStartAfterPermission = false;
+      // check landscape
+      if (!isLandscape) {
+        orientationOverlay.classList.remove('hidden');
+        currentState = State.ORIENTATION;
+        return;
+      }
+      startGame();
+    } else {
+      originalStartAfterSensors();
+    }
+  };
 
-requestAnimationFrame(gameLoop);
+  function startGame() {
+    // hide overlays
+    menuOverlay.classList.add('hidden');
+    gameOverOverlay.classList.add('hidden');
+    orientationOverlay.classList.add('hidden');
+    permissionOverlay.classList.add('hidden');
+    // reset and start
+    resetGame();
+    currentState = State.PLAYING;
+    gameOverFlag = false;
+    // ensure tutorial visible if first time
+    if (!tutorialShown) {
+      tutorialVisible = true;
+      tutorialHint.classList.remove('hidden');
+      tutorialHint.classList.remove('fade-out');
+    }
+  }
+
+  retryBtn.addEventListener('click', () => {
+    initAudio();
+    if (!isLandscape) {
+      orientationOverlay.classList.remove('hidden');
+      currentState = State.ORIENTATION;
+      return;
+    }
+    if (!sensorPermissionGranted) {
+      requestSensorPermission();
+      pendingStartAfterPermission = true;
+      return;
+    }
+    startGame();
+  });
+
+  requestSensorBtn.addEventListener('click', () => {
+    requestSensorPermission();
+  });
+
+  muteToggle.addEventListener('click', () => {
+    muted = !muted;
+    muteToggle.textContent = muted ? '🔇' : '🔊';
+  });
+
+  // ---------- INIT ----------
+  function init() {
+    resizeCanvas();
+    // initial state: show menu if sensors available? we request on play.
+    // set orientation check
+    if (!isLandscape) {
+      orientationOverlay.classList.remove('hidden');
+      menuOverlay.classList.add('hidden');
+      currentState = State.ORIENTATION;
+    } else {
+      menuOverlay.classList.remove('hidden');
+      currentState = State.MENU;
+    }
+    // start loop
+    requestAnimationFrame(gameLoop);
+  }
+
+  // handle visibility change (pause) not needed.
+
+  init();
+
+  // ensure startAfterSensors defined correctly (override)
+  // We already did above via reassign, but startAfterSensors is function declaration hoisted, so reassignment works.
+
+  // Also check orientation on each frame? not necessary, resize handles.
+
+  // final orientation listener
+  window.addEventListener('resize', () => {
+    if (isLandscape && currentState === State.ORIENTATION) {
+      orientationOverlay.classList.add('hidden');
+      if (!sensorPermissionGranted) {
+        // show menu and user can press play to request
+        menuOverlay.classList.remove('hidden');
+        currentState = State.MENU;
+      } else {
+        menuOverlay.classList.remove('hidden');
+        currentState = State.MENU;
+      }
+    }
+  });
+
+})();
